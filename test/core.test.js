@@ -64,7 +64,7 @@ test('only waiting and done transitions notify', () => {
 });
 
 test('addProjects finds repos inside a folder and skips duplicates', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hub-')));
   process.env.CLAUDE_HUB_HOME = path.join(root, '.hub');
   const config = require('../src/config');
   for (const name of ['a', 'group/b']) {
@@ -166,7 +166,7 @@ test('childEnv drops the markers of a parent Claude session but keeps the rest',
 });
 
 test('a repo that keeps other repos inside brings them in too, right after it', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-nested-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hub-nested-')));
   const config = require('../src/config');
   const outer = path.join(root, 'mini');
   for (const dir of [outer, path.join(outer, 'admin'), path.join(outer, 'deep', 'api')]) {

@@ -143,6 +143,18 @@ async function addWorkspace(cfg, dir) {
   return true;
 }
 
+// A plain folder with no git repo at all: kept with the workspaces so Claude sessions, the terminal and the
+// file view work there; it turns into a project once it gets a repo (see the git-init route).
+async function addFolder(cfg, dir) {
+  const full = path.resolve(dir);
+  cfg.workspaces ??= [];
+  try { if (!fs.statSync(full).isDirectory()) return false; } catch { return false; }
+  if (await isRepo(full)) return false;
+  if (cfg.workspaces.some(w => samePath(w, full))) return false;
+  cfg.workspaces.push(full);
+  return true;
+}
+
 function removeWorkspace(cfg, dir) {
   cfg.workspaces = (cfg.workspaces || []).filter(w => !samePath(w, dir));
 }
@@ -167,4 +179,4 @@ function childEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-module.exports = { HOME, load, save, findRepos, nestedRepos, addNestedProjects, addProjects, removeProject, addWorkspace, removeWorkspace, isInside, samePath, aliasOf, setAlias, childEnv };
+module.exports = { HOME, load, save, findRepos, nestedRepos, addNestedProjects, addProjects, removeProject, addWorkspace, addFolder, removeWorkspace, isInside, samePath, aliasOf, setAlias, childEnv };

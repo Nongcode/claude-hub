@@ -87,8 +87,9 @@ class SessionManager extends EventEmitter {
     const extra = s.mcp ? ['--mcp-config', mcp.writeSessionConfig(this.mcpConfigFile(s.id), s.cwd, s.mcp), '--strict-mcp-config'] : [];
     const proc = pty.spawn(claudeCommand(), ['--settings', this.settingsFor(s), ...extra, ...args], {
       name: 'xterm-256color',
-      cols: 120,
-      rows: 32,
+      // a restart keeps the size the browser last asked for, so Claude draws for the real screen right away
+      cols: s.cols || 120,
+      rows: s.rows || 32,
       cwd: s.cwd,
       env: childEnv({ CLAUDE_HUB_SID: s.id, CLAUDE_HUB_PORT: String(this.port), CLAUDE_HUB_TOKEN: this.token }),
     });
@@ -187,6 +188,8 @@ class SessionManager extends EventEmitter {
   resize(id, cols, rows) {
     const s = this.sessions.get(id);
     if (s && s.status !== 'exited' && cols > 0 && rows > 0) {
+      s.cols = cols;
+      s.rows = rows;
       try { s.proc.resize(cols, rows); } catch { /* process already gone */ }
     }
   }

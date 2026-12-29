@@ -150,10 +150,23 @@ function createHub({ port }) {
       if (!body.path || !fs.existsSync(body.path)) return send(400, { error: 'Thư mục không tồn tại' });
       const added = await config.addProjects(cfg, body.path);
       const workspace = await config.addWorkspace(cfg, body.path);
-      if (!added.length && !workspace) return send(400, { error: 'Không tìm thấy git repo mới trong thư mục này' });
+      // no repo anywhere below: still usable as a plain folder
+      const folder = !added.length && !workspace && await config.addFolder(cfg, body.path);
+      if (!added.length && !workspace && !folder) return send(400, { error: 'Thư mục này đã có trong dashboard, hoặc nằm trong một repo đã thêm' });
       config.save(cfg);
       await refreshProjects();
-      return send(200, { added, workspace });
+      return send(200, { added, workspace, folder });
+    }
+    if (route === 'POST /api/git-init') {
+      const dir = (cfg.workspaces || []).find(w => config.samePath(w, body.path || ''));
+      if (!dir) return send(400, { error: 'Thư mục chưa được thêm vào dashboard' });
+      if (await git.isRepo(dir)) return send(400, { error: 'Thư mục đã là git repo' });
+      await git.init(dir);
+      config.removeWorkspace(cfg, dir);
+      await config.addProjects(cfg, dir);
+      config.save(cfg);
+      await refreshProjects();
+      return send(200, { path: dir });
     }
     if (route === 'DELETE /api/workspaces') {
       config.removeWorkspace(cfg, body.path);
@@ -219,6 +232,12 @@ function createHub({ port }) {
       const cwd = url.searchParams.get('cwd');
       if (!cwd) return send(400, { error: 'Thiếu cwd' });
       return send(200, { sessions: history.listHistory(cwd) });
+    }
+    if (route === 'DELETE /api/history') {
+      if (!body.cwd || !history.ID_RE.test(body.id || '')) return send(400, { error: 'Thiếu thư mục hoặc mã phiên không hợp lệ' });
+      if (sessions.list().some(s => s.claudeSessionId === body.id && s.status !== 'exited')) return send(409, { error: 'Phiên này đang mở trong hub, đóng phiên trước rồi xóa' });
+      if (!history.deleteSession(body.cwd, body.id)) return send(404, { error: 'Không tìm thấy phiên trong lịch sử' });
+      return send(200, { ok: true });
     }
     if (route === 'GET /api/mcp') {
       const cwd = url.searchParams.get('cwd');

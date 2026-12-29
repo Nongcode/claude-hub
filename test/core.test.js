@@ -149,6 +149,57 @@ test('a folder holding repos becomes a workspace; a repo or its subfolder does n
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('a folder without git is added as a plain folder; a repo, its subfolder or a file is not', async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hub-plain-')));
+  const config = require('../src/config');
+  execFileSync('git', ['init', '-q', path.join(root, 'repo')]);
+  fs.mkdirSync(path.join(root, 'repo', 'src'));
+  fs.mkdirSync(path.join(root, 'new-app'));
+  fs.writeFileSync(path.join(root, 'note.txt'), 'x');
+  const cfg = { projects: [], workspaces: [] };
+
+  assert.equal(await config.addFolder(cfg, path.join(root, 'new-app')), true);
+  assert.equal(await config.addFolder(cfg, path.join(root, 'new-app')), false); // already there
+  assert.equal(await config.addFolder(cfg, path.join(root, 'repo')), false);
+  assert.equal(await config.addFolder(cfg, path.join(root, 'repo', 'src')), false);
+  assert.equal(await config.addFolder(cfg, path.join(root, 'note.txt')), false);
+  assert.deepEqual(cfg.workspaces, [path.join(root, 'new-app')]);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('git log of a repo with no commit yet is empty, not an error', async () => {
+  const git = require('../src/git');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-init-'));
+  await git.init(root);
+  assert.deepEqual(await git.log(root), []);
+  assert.deepEqual(await git.log(root, { all: true }), []);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('deleteSession removes a saved conversation of this cwd only', () => {
+  const { deleteSession, listHistory } = require('../src/history');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-hist-del-'));
+  const cwd = path.join(root, 'work', 'my_app');
+  const dir = path.join(root, cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  const user = (c, text) => JSON.stringify({ type: 'user', cwd: c, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: text } }) + '\n';
+  const mine = '11111111-1111-1111-1111-111111111111';
+  const other = '22222222-2222-2222-2222-222222222222'; // same slug, other folder (my-app vs my_app)
+  fs.writeFileSync(path.join(dir, `${mine}.jsonl`), user(cwd, 'xin chào'));
+  fs.mkdirSync(path.join(dir, mine, 'subagents'), { recursive: true });
+  fs.writeFileSync(path.join(dir, `${other}.jsonl`), user(path.join(root, 'work', 'my-app'), 'khác'));
+
+  assert.equal(deleteSession(cwd, 'not-an-id', root), false);
+  assert.equal(deleteSession(cwd, other, root), false);
+  assert.equal(deleteSession(cwd, mine, root), true);
+  assert.ok(!fs.existsSync(path.join(dir, `${mine}.jsonl`)));
+  assert.ok(!fs.existsSync(path.join(dir, mine)));
+  assert.ok(fs.existsSync(path.join(dir, `${other}.jsonl`)));
+  assert.deepEqual(listHistory(cwd, root), []);
+  assert.equal(deleteSession(cwd, mine, root), false); // already gone
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('childEnv drops the markers of a parent Claude session but keeps the rest', () => {
   const { childEnv } = require('../src/config');
   process.env.CLAUDE_CODE_CHILD_SESSION = '1';

@@ -35,7 +35,7 @@ const DEFAULTS = {
   text: '#e8e6e1', muted: '#7d7a73', running: '#13c2c2', waiting: '#ff7a45', done: '#52c41a', danger: '#ff4d4f',
   cut: 8, grid: true, sidebarW: 340, fontSize: 14, mono: 'Cascadia Mono', termFont: 'Cascadia Mono', termSize: 14,
   sound: true, anim: true, brand: '', css: '', shell: 'powershell',
-  claudeTui: 'default', scrollback: 'max',
+  claudeTui: 'default', scrollback: 'max', office: true,
 };
 // xterm needs a number; "max" is effectively no limit (RAM grows only with lines actually printed)
 const SCROLLBACK = { 10000: 10000, 100000: 100000, max: 1000000 };
@@ -95,6 +95,7 @@ function applySettings() {
   root.fontSize = `${settings.fontSize}px`;
   document.body.classList.toggle('no-grid', !settings.grid);
   document.body.classList.toggle('no-anim', !settings.anim);
+  if (state.selected?.kind === 'session') renderSessionView();
   const brand = document.getElementById('brand-name');
   if (settings.brand) brand.textContent = settings.brand;
   else brand.replaceChildren('CLAUDE', h('b', {}, '//'), 'HUB');
@@ -182,7 +183,7 @@ function renderSettings() {
         h('p', { class: 'set-hint' }, 'Giao diện chỉ áp dụng cho phiên mở từ hub, từ lần mở hoặc khởi động lại sau; Claude ở VS Code/CLI giữ nguyên. ',
           'Ở chế độ Fullscreen, Claude chỉ vẽ một đoạn gần nhất; bấm Ctrl+O trong phiên để xem toàn bộ. ',
           'Bộ nhớ cuộn chỉ tốn RAM theo số dòng thật sự in ra, khoảng 1,5 KB mỗi dòng (10.000 dòng ≈ 15 MB).')),
-      group('Hành vi', toggle('sound', 'Âm thanh khi phiên xong / chờ bạn'), toggle('anim', 'Hiệu ứng nhấp nháy'),
+      group('Hành vi', toggle('sound', 'Âm thanh khi phiên xong / chờ bạn'), toggle('anim', 'Hiệu ứng nhấp nháy'), toggle('office', 'Văn phòng hoạt họa phía trên terminal'),
         h('div', { class: 'set-row' }, h('label', {}, 'Tên hiển thị'),
           h('input', { type: 'text', class: 'wide', value: settings.brand, placeholder: 'CLAUDE//HUB', oninput: e => setSetting('brand', e.target.value) }))),
       group('CSS tùy chỉnh', css, h('p', { class: 'set-hint' }, 'Áp dụng ngay sau mỗi lần gõ. Dùng các biến như var(--accent), var(--bg), var(--cut) để đồng bộ với bộ màu.'))),
@@ -458,7 +459,7 @@ function dot(s) {
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws?token=${window.HUB_TOKEN}`);
   const conn = document.getElementById('conn');
-  ws.onopen = () => { conn.textContent = ''; conn.classList.remove('off'); };
+  ws.onopen = () => { conn.textContent = ''; conn.classList.remove('off'); requestAnimationFrame(() => fitSelected(true)); };
   ws.onclose = () => {
     conn.textContent = 'mất kết nối với hub — đang thử lại…';
     conn.classList.add('off');
@@ -584,6 +585,8 @@ function ensureTerm(id) {
     fontSize: settings.termSize,
     cursorBlink: true,
     scrollback: scrollbackLines(),
+    // typing while scrolled up stays where you are reading; the pinned input box shows what you type
+    scrollOnUserInput: false,
     theme: termTheme(),
   });
   const fit = new FitAddon.FitAddon();
@@ -593,9 +596,59 @@ function ensureTerm(id) {
   imagePaste(term, id);
   imageDrop(el, id);
   term.onData(data => send({ type: 'input', id, data }));
-  t = { term, fit, el };
+  const pinBody = h('pre', { class: 'term-pin-body' });
+  const pin = h('div', { class: 'term-pin', hidden: true, onmousedown: e => { if (!e.target.closest('button')) { e.preventDefault(); term.focus(); } } },
+    h('div', { class: 'term-pin-head' }, h('span', {}, 'Ô nhập của Claude'),
+      h('button', { title: 'Cuộn về cuối phiên', onclick: () => { term.scrollToBottom(); term.focus(); } }, '↓ Về cuối')),
+    pinBody);
+  // the pin covers the bottom of the pane, so let the wheel keep scrolling the terminal under it
+  pin.addEventListener('wheel', e => { e.preventDefault(); term.scrollLines(Math.sign(e.deltaY) * 3); }, { passive: false });
+  el.append(pin);
+  t = { term, fit, el, pin, pinBody, pinRaf: 0, fitTries: 0, sentSize: '' };
+  // the pane changes size with the layout too (office, side panels, font), not only with the window
+  new ResizeObserver(() => {
+    if (state.selected?.kind === 'session' && state.selected.id === id) requestAnimationFrame(() => fitSelected());
+  }).observe(el);
+  const schedule = () => { if (!t.pinRaf) t.pinRaf = requestAnimationFrame(() => { t.pinRaf = 0; updatePin(t); }); };
+  term.onScroll(schedule);
+  term.onRender(schedule);
+  term.onWriteParsed(schedule);
   terms.set(id, t);
   return t;
+}
+
+// Claude (classic UI) draws its input box on the last rows of the screen. Find where that box starts:
+// the bottom border (─── or ╰──), then the top border above it (─── or ╭──). No box found → the last few lines.
+const PIN_MAX = 12;
+function promptRange(lines) {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  const from = Math.max(0, end - PIN_MAX);
+  let bottom = -1;
+  for (let i = end - 1; i >= from; i--) if (/^\s*[─╰]─{3,}/.test(lines[i])) { bottom = i; break; }
+  for (let i = bottom - 1; bottom > from && i >= from; i--) if (/^\s*[─╭]─{3,}/.test(lines[i])) return { start: i, end };
+  return { start: Math.max(from, end - 4), end };
+}
+
+// while the pane is scrolled up, mirror the live input box at the bottom so it stays visible
+function updatePin(t) {
+  const { term, pin, pinBody } = t;
+  const buf = term.buffer.active;
+  const show = !t.el.hidden && buf.type === 'normal' && buf.viewportY < buf.baseY;
+  pin.hidden = !show;
+  if (!show) return;
+  const lines = [];
+  for (let y = 0; y < term.rows; y++) lines.push(buf.getLine(buf.baseY + y)?.translateToString(true) ?? '');
+  const { start, end } = promptRange(lines);
+  const rows = [];
+  for (let y = start; y < Math.max(end, buf.cursorY + 1) && y < lines.length; y++) {
+    if (y !== buf.cursorY) { rows.push(lines[y] + '\n'); continue; }
+    const line = lines[y].padEnd(buf.cursorX + 1);
+    rows.push(line.slice(0, buf.cursorX), h('span', { class: 'cur' }, line[buf.cursorX]), line.slice(buf.cursorX + 1) + '\n');
+  }
+  pinBody.style.fontFamily = term.options.fontFamily;
+  pinBody.style.fontSize = `${term.options.fontSize}px`;
+  pinBody.replaceChildren(...rows);
 }
 
 function disposeTerm(id) {
@@ -606,20 +659,35 @@ function disposeTerm(id) {
   terms.delete(id);
 }
 
-function fitSelected() {
+// force: send the size even if this window already did (another window may have resized the session since)
+function fitSelected(force = false) {
   if (state.selected?.kind !== 'session') return;
-  const t = terms.get(state.selected.id);
+  const id = state.selected.id;
+  const t = terms.get(id);
   if (!t || t.el.hidden) return;
+  // a pane opened while hidden has no character size yet; fitting then would leave xterm's default 80 columns
+  // and Claude would draw its input box for 80 columns on a wider screen. Try again on the next frames.
+  const dims = t.fit.proposeDimensions();
+  if (!dims?.cols || !dims?.rows) {
+    if (++t.fitTries < 60) requestAnimationFrame(() => fitSelected(force));
+    return;
+  }
+  t.fitTries = 0;
   t.fit.fit();
   // output written while the pane was hidden is in the buffer but not painted yet
   t.term.refresh(0, t.term.rows - 1);
-  send({ type: 'resize', id: state.selected.id, cols: t.term.cols, rows: t.term.rows });
+  const size = `${t.term.cols}x${t.term.rows}`;
+  if (force !== true && t.sentSize === size) return;
+  t.sentSize = size;
+  send({ type: 'resize', id, cols: t.term.cols, rows: t.term.rows });
 }
-window.addEventListener('resize', fitSelected);
+window.addEventListener('resize', () => fitSelected());
+// back to this window: take the session back to this window's size
+window.addEventListener('focus', () => fitSelected(true));
 
 // ---------- popup terminal (plain shell, not Claude) ----------
 const shellTerms = new Map(); // shell id -> { term, fit, el }
-const pop = { open: false, active: null, max: false, cwd: null, kind: null }; // kind: last pick in the popup dropdown
+const pop = { open: false, active: null, max: false, fold: false, cwd: null, kind: null }; // kind: last pick in the popup dropdown; fold: only the title bar shows
 
 function ensureShellTerm(id) {
   let t = shellTerms.get(id);
@@ -665,6 +733,7 @@ async function openShell(cwd, kind = settings.shell) {
   ensureShellTerm(s.id);
   if (!state.shells.some(x => x.id === s.id)) state.shells.push(s);
   pop.open = true;
+  pop.fold = false;
   pop.active = s.id;
   pop.cwd = cwd;
   renderShellPop();
@@ -688,6 +757,14 @@ function renderShellPop() {
   const box = document.getElementById('term-pop');
   box.hidden = !pop.open;
   box.classList.toggle('max', pop.max);
+  box.classList.toggle('fold', pop.fold);
+  const btn = (id, ico, title) => {
+    const b = document.getElementById(id);
+    b.title = title;
+    b.querySelector('use').setAttribute('href', `#i-${ico}`);
+  };
+  btn('term-fold', pop.fold ? 'unfold' : 'min', pop.fold ? 'Mở rộng lại (bấm đúp thanh tiêu đề cũng được)' : 'Thu gọn còn thanh tiêu đề (bấm đúp thanh tiêu đề cũng được)');
+  btn('term-max', pop.max ? 'restore' : 'max', pop.max ? 'Thu lại kích thước cũ' : 'Phóng to');
   const dock = document.getElementById('term-dock');
   dock.hidden = pop.open || !state.shells.length;
   document.getElementById('term-dock-label').textContent = `Terminal (${state.shells.length})`;
@@ -711,9 +788,37 @@ function renderShellPop() {
     if (cwd) openShell(cwd, document.getElementById('term-kind').value);
   };
   document.getElementById('term-kind').onchange = e => { pop.kind = e.target.value; };
-  document.getElementById('term-min').onclick = () => { pop.open = false; renderShellPop(); };
-  document.getElementById('term-max').onclick = () => { pop.max = !pop.max; renderShellPop(); requestAnimationFrame(fitShell); };
-  document.getElementById('term-dock').onclick = () => { pop.open = true; renderShellPop(); requestAnimationFrame(() => { fitShell(); shellTerms.get(pop.active)?.term.focus(); }); };
+  const show = () => {
+    pop.open = true;
+    pop.fold = false;
+    renderShellPop();
+    requestAnimationFrame(() => { fitShell(); shellTerms.get(pop.active)?.term.focus(); });
+  };
+  const hide = () => { pop.open = false; renderShellPop(); };
+  const fold = () => {
+    pop.fold = !pop.fold;
+    if (pop.fold) pop.max = false;
+    renderShellPop();
+    if (!pop.fold) requestAnimationFrame(() => { fitShell(); shellTerms.get(pop.active)?.term.focus(); });
+  };
+  document.getElementById('term-min').onclick = hide;
+  document.getElementById('term-fold').onclick = fold;
+  document.getElementById('term-max').onclick = () => { pop.max = !pop.max; pop.fold = false; renderShellPop(); requestAnimationFrame(fitShell); };
+  document.getElementById('term-dock').onclick = show;
+  document.getElementById('term-pop-head').addEventListener('dblclick', e => { if (!e.target.closest('button, select, .term-tab')) fold(); });
+  // Ctrl+` like VS Code: hide / show the popup, or open a shell in the session on screen when there is none yet.
+  // Capture phase so it wins over the terminal that has focus.
+  window.addEventListener('keydown', e => {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.code !== 'Backquote') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (pop.open) hide();
+    else if (state.shells.length) show();
+    else if (state.selected?.kind === 'session') {
+      const s = state.sessions.find(x => x.id === state.selected.id);
+      if (s) openShell(s.cwd);
+    }
+  }, true);
 
   // drag by the header
   document.getElementById('term-pop-head').addEventListener('mousedown', e => {
@@ -789,7 +894,7 @@ function selectSession(id) {
   if (s?.unread) api('POST', `/api/sessions/${id}/read`);
   render();
   requestAnimationFrame(() => {
-    fitSelected();
+    fitSelected(true);
     terms.get(id)?.term.focus();
   });
 }
@@ -814,6 +919,17 @@ async function loadHistory(path) {
   render();
 }
 
+async function deleteHistory(path, s) {
+  const name = s.title || s.firstPrompt;
+  if (!await askConfirm(`Xóa phiên "${name.length > 80 ? `${name.slice(0, 80)}…` : name}" khỏi lịch sử?\nFile lưu cuộc trò chuyện bị xóa hẳn, không mở lại được nữa. Code trong dự án không bị ảnh hưởng.`, { title: 'Xóa phiên', okText: 'Xóa', danger: true })) return;
+  try {
+    await api('DELETE', '/api/history', { cwd: path, id: s.id });
+  } catch { return; } // error already shown
+  const hist = state.history.get(norm(path));
+  if (hist?.items) state.history.set(norm(path), { ...hist, items: hist.items.filter(x => x.id !== s.id) });
+  render();
+}
+
 async function startSession(cwd, opts = {}) {
   const s = await api('POST', '/api/sessions', { cwd, continue: !!opts.continue, resume: opts.resume, tui: settings.claudeTui });
   ensureTerm(s.id);
@@ -827,7 +943,7 @@ let lastPickedParent = '';
 
 async function addProject() {
   const input = h('input', { type: 'text', class: 'dlg-input', spellcheck: 'false', placeholder: 'D:\\CPLUS\\ten-du-an' });
-  const status = h('p', { class: 'dlg-hint' }, 'Chọn một repo git, hoặc thư mục cha chứa nhiều repo (hub quét sâu 2 cấp và tạo thêm một workspace cho thư mục cha).');
+  const status = h('p', { class: 'dlg-hint' }, 'Chọn một repo git, thư mục cha chứa nhiều repo (hub quét sâu 2 cấp và tạo thêm một workspace cho thư mục cha), hoặc một thư mục chưa có git.');
   input.oninput = () => input.classList.remove('bad');
   const pickBtn = h('button', { class: 'btn small', type: 'button' }, icon('folder'), 'Chọn thư mục…');
   const pick = async () => {
@@ -862,6 +978,7 @@ async function addProject() {
   if (!result) return;
   const lines = [];
   if (result.workspace) lines.push('Đã thêm workspace: mở được phiên Claude ở thư mục cha.');
+  if (result.folder) lines.push('Thư mục chưa có git, đã thêm dạng thư mục thường: mở được phiên Claude, Terminal và Tệp.\nMuốn theo dõi thay đổi, tạo nhánh/worktree thì bấm "Khởi tạo git" trong trang của thư mục (chỉ tạo repo trên máy, chưa cần GitHub).');
   if (result.added.length) lines.push(`Đã thêm ${result.added.length} dự án:\n${result.added.join('\n')}`);
   showMessage(lines.join('\n\n'), { title: 'Đã thêm dự án' });
 }
@@ -1029,6 +1146,394 @@ function renderCounts() {
   document.title = unread ? `(${unread}) Claude Hub` : 'Claude Hub';
 }
 
+// ---------- office above the terminal: the character acts out the status of the session on screen ----------
+const OFFICE = {
+  running: { spot: 'desk', cap: 'Đang code…' },
+  idle: { spot: 'desk', cap: 'Đợi bạn giao việc… ngủ gật một chút' },
+  waiting: { spot: 'board', cap: 'Claude đang chờ bạn trả lời' },
+  done: { spot: 'coffee', cap: 'Xong việc rồi, đi pha ly cà phê!' },
+  exited: { spot: 'door', cap: 'Phiên đã thoát, về nhà rồi' },
+};
+// where the character stands relative to each piece of furniture
+const SPOT_DX = { desk: 4, board: 30, coffee: -44, door: 0 };
+const office = {
+  x: null, // null = not placed yet: the next placement jumps instead of walking
+  hold: 0, // dropped by the mouse: stay put until this time, then walk back
+  brewing: false,
+  grow: 1,
+};
+
+function renderOffice(s) {
+  const box = document.getElementById('office');
+  box.hidden = !settings.office;
+  if (box.hidden || !box.offsetWidth) { office.x = null; return; }
+  petsFit();
+  const { spot, cap } = OFFICE[s.status] || OFFICE.idle;
+  box.className = ['office', `mood-${OFFICE[s.status] ? s.status : 'idle'}`, settings.officeDay && 'day', office.brewing && 'brewing'].filter(Boolean).join(' ');
+  document.getElementById('o-cap').textContent = office.brewing ? 'Đang pha cà phê…' : cap;
+  const p = document.getElementById('o-person');
+  if (p.classList.contains('held') || Date.now() < office.hold) return;
+  // furniture is <svg>, which has no offsetLeft
+  const x = Math.round(box.querySelector(`[data-spot="${spot}"]`).getBoundingClientRect().left - box.getBoundingClientRect().left - box.clientLeft) + SPOT_DX[spot];
+  if (office.x === null) {
+    p.style.transition = 'none';
+    p.style.left = `${x}px`;
+    void p.offsetWidth; // apply the jump before the transition comes back
+    p.style.transition = '';
+  } else if (x !== office.x) {
+    p.classList.add('walking');
+    p.classList.toggle('left', x < office.x);
+    p.style.left = `${x}px`;
+  }
+  office.x = x;
+  p.classList.toggle('sit', spot === 'desk');
+}
+
+document.getElementById('o-person').addEventListener('transitionend', e => {
+  if (e.propertyName === 'left') e.currentTarget.classList.remove('walking', 'left');
+});
+// the furniture sits at % positions, so after a resize put the character back on its spot without walking
+window.addEventListener('resize', () => {
+  if (state.selected?.kind !== 'session') return;
+  office.x = null;
+  renderSessionView();
+});
+
+// ---------- office: mouse ----------
+const OFFICE_HOT = {
+  monitor: 'Màn hình: về terminal, cuộn xuống cuối',
+  shelf: 'Kệ sách: mở Tệp',
+  board: 'Bảng trắng: xem File đã sửa',
+  door: 'Cửa: đóng phiên',
+  window: 'Cửa sổ: đổi ngày / đêm',
+  plant: 'Cây: tưới cho lớn',
+  coffee: 'Máy cà phê: pha một ly',
+  clock: 'Đồng hồ: phiên đã chạy bao lâu',
+  cat: 'Mèo con: bấm để vuốt ve',
+  dog: 'Cún con: bấm để vuốt ve',
+  yarn: 'Cuộn len: lăn cho mèo chơi',
+  bone: 'Xương đồ chơi: ném cho cún',
+};
+const officeSession = () => state.selected?.kind === 'session' && state.sessions.find(x => x.id === state.selected.id);
+const rerenderOffice = () => { if (officeSession()) renderSessionView(); };
+// position of an element inside the office box
+function officeRect(el) {
+  const box = document.getElementById('office').getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  return { left: r.left - box.left, right: r.right - box.left, top: r.top - box.top, bottom: r.bottom - box.top, mid: (r.left + r.right) / 2 - box.left };
+}
+
+let sayTimer = 0;
+// speech bubble: beside the character's head (the office is too short to fit it above), or at the top over a piece of furniture
+function officeSay(text, el) {
+  const say = document.getElementById('o-say');
+  const width = document.getElementById('office').clientWidth;
+  const r = officeRect(el);
+  say.textContent = text;
+  if (el.id === 'o-person') {
+    const right = r.right + 300 < width;
+    say.style.left = `${right ? r.right : r.left}px`;
+    say.style.transform = right ? 'none' : 'translateX(-100%)';
+    say.style.top = `${r.top + 2}px`;
+  } else {
+    say.style.left = `${Math.min(Math.max(r.mid, 145), width - 145)}px`;
+    say.style.transform = 'translateX(-50%)';
+    say.style.top = '6px';
+  }
+  say.hidden = false;
+  clearTimeout(sayTimer);
+  sayTimer = setTimeout(() => { say.hidden = true; }, 4500);
+}
+
+function personLine(s) {
+  if (s.status === 'waiting') return s.lastMessage || 'Claude đang chờ bạn trả lời ở terminal bên dưới.';
+  if (s.status === 'running') return `Đang làm: ${s.title || 'việc bạn giao'}`;
+  if (s.status === 'done') return s.title ? `Xong rồi: ${s.title}` : 'Xong việc rồi!';
+  return 'Giao việc cho mình đi! Gõ yêu cầu ở terminal bên dưới nhé.';
+}
+
+function duration(ms) {
+  const m = Math.floor(ms / 60000);
+  return m < 1 ? 'chưa tới 1 phút' : m < 60 ? `${m} phút` : `${Math.floor(m / 60)} giờ ${m % 60} phút`;
+}
+
+{
+  const box = document.getElementById('office');
+  const tip = document.getElementById('o-tip');
+  box.addEventListener('mouseover', e => {
+    const hot = e.target.closest('[data-hot]');
+    const person = e.target.closest('#o-person');
+    const text = hot ? OFFICE_HOT[hot.dataset.hot] : person ? 'Bấm để hỏi chuyện · kéo để nhấc đi chỗ khác' : '';
+    if (!text || document.getElementById('o-person').classList.contains('held')) { tip.hidden = true; return; }
+    const r = officeRect(hot || person);
+    tip.textContent = text;
+    tip.style.left = `${Math.min(Math.max(r.mid, 90), box.clientWidth - 90)}px`;
+    // furniture hanging near the top gets its label underneath
+    tip.style.top = `${r.top > 22 ? r.top - 18 : r.bottom + 4}px`;
+    tip.hidden = false;
+  });
+  box.addEventListener('mouseleave', () => { tip.hidden = true; });
+  box.addEventListener('mouseout', e => { if (!e.relatedTarget?.closest?.('[data-hot], #o-person')) tip.hidden = true; });
+
+  box.addEventListener('click', async e => {
+    const hotEl = e.target.closest('[data-hot]');
+    const s = officeSession();
+    if (!hotEl || !s) return;
+    const act = a => document.querySelector(`.session-head [data-act="${a}"]`).click();
+    switch (hotEl.dataset.hot) {
+      case 'monitor': {
+        const t = terms.get(s.id);
+        t?.term.scrollToBottom();
+        t?.term.focus();
+        break;
+      }
+      case 'shelf': act('editor'); break;
+      case 'board': act('files'); break;
+      case 'door':
+        // a running session already asks inside "Đóng phiên"; an exited one would close at once
+        if (s.status === 'exited' && !await askConfirm('Đóng phiên này? Cuộc trò chuyện vẫn còn trong lịch sử.', { title: 'Đóng phiên', okText: 'Đóng phiên', danger: true })) break;
+        act('remove');
+        break;
+      case 'window': setSetting('officeDay', !settings.officeDay); break;
+      case 'plant':
+        office.grow = office.grow >= 1.6 ? 1 : Math.round((office.grow + 0.2) * 10) / 10;
+        hotEl.style.setProperty('--grow', office.grow);
+        officeSay(office.grow === 1 ? 'Cắt tỉa lại cho gọn rồi!' : 'Cảm ơn đã tưới, cây lớn thêm chút!', hotEl);
+        break;
+      case 'coffee':
+        if (office.brewing) break;
+        office.brewing = true;
+        rerenderOffice();
+        setTimeout(() => { office.brewing = false; rerenderOffice(); officeSay('Cà phê xong rồi, thơm phức!', hotEl); }, 2500);
+        break;
+      case 'clock':
+        officeSay(`Phiên đã chạy ${duration(Date.now() - s.startedAt)}, lần cập nhật cuối cách đây ${duration(Date.now() - s.updatedAt)}`, hotEl);
+        break;
+      case 'cat': case 'dog': petPoke(pets[hotEl.dataset.hot]); break;
+      case 'yarn': toyKick(pets.cat); break;
+      case 'bone': toyKick(pets.dog); break;
+    }
+  });
+
+  // the character: click to talk, drag to pick it up and drop it anywhere; it walks back to its spot later
+  const p = document.getElementById('o-person');
+  let drag = null;
+  let holdTimer = 0;
+  p.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    p.setPointerCapture(e.pointerId);
+    drag = { startX: e.clientX, left: parseFloat(p.style.left) || 0, moved: false };
+  });
+  p.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      p.classList.remove('sit', 'walking', 'left', 'jump');
+      p.classList.add('held');
+      tip.hidden = true;
+      document.getElementById('o-say').hidden = true;
+    }
+    const x = Math.min(Math.max(drag.left + dx, 0), box.clientWidth - p.offsetWidth);
+    p.style.left = `${x}px`;
+  });
+  const drop = () => {
+    if (!drag) return;
+    const { moved } = drag;
+    drag = null;
+    const s = officeSession();
+    if (!s) return;
+    if (!moved) {
+      p.classList.remove('jump');
+      void p.offsetWidth; // restart the jump if clicked again
+      p.classList.add('jump');
+      officeSay(personLine(s), p);
+      return;
+    }
+    p.classList.remove('held');
+    office.x = parseFloat(p.style.left);
+    office.hold = Date.now() + 4000;
+    officeSay('Ở đây chút rồi mình về chỗ nhé!', p);
+    clearTimeout(holdTimer); // a second drop restarts the wait
+    holdTimer = setTimeout(() => { office.hold = 0; rerenderOffice(); }, 4000);
+  };
+  p.addEventListener('pointerup', drop);
+  p.addEventListener('pointercancel', drop);
+  p.addEventListener('animationend', e => { if (e.animationName === 'o-jump') p.classList.remove('jump'); });
+}
+
+// ---------- office: a kitten and a puppy wander about, play with their toys and now and then chase each other ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rand = (a, b) => a + Math.random() * (b - a);
+const pickOne = list => list[Math.floor(Math.random() * list.length)];
+const pets = {
+  cat: { el: document.getElementById('o-cat'), toy: { el: document.getElementById('o-yarn') }, speed: 60, home: .62, toyHome: .57,
+    say: ['Meo~', 'Meo meo!', 'Grừ grừ…', 'Cuộn len của mình đâu rồi?', 'Đừng để con cún lấy cuộn len nhé!'] },
+  dog: { el: document.getElementById('o-dog'), toy: { el: document.getElementById('o-bone') }, speed: 75, home: .3, toyHome: .38,
+    say: ['Gâu!', 'Gâu gâu!', 'Ném xương đi mà!', 'Ư ử… chơi với mình đi', 'Mình đuổi được con mèo rồi đó!'] },
+};
+pets.cat.other = pets.dog;
+pets.dog.other = pets.cat;
+let petsWidth = 0; // office width the pets were placed for; 0 = not placed yet
+
+function officeLive() {
+  const box = document.getElementById('office');
+  return !box.hidden && box.offsetWidth > 0 && !document.hidden;
+}
+
+// jump to a spot without walking (first placement, resize)
+function petPlace(o, x) {
+  o.x = Math.round(Math.min(Math.max(x, 0), petsWidth - o.el.offsetWidth));
+  o.el.style.transition = 'none';
+  o.el.style.left = `${o.x}px`;
+  void o.el.offsetWidth;
+  o.el.style.transition = '';
+}
+
+function petsFit() {
+  const width = document.getElementById('office').clientWidth;
+  if (width === petsWidth) return;
+  const first = !petsWidth;
+  petsWidth = width;
+  for (const p of [pets.cat, pets.dog]) {
+    for (const o of [p, p.toy]) petPlace(o, first ? width * (o === p ? p.home : p.toyHome) : o.x);
+  }
+}
+
+// walk (or run) to x; the timeout instead of transitionend also covers "no animation" mode
+function petGo(p, x, speed = p.speed, run = false) {
+  x = Math.round(Math.min(Math.max(x, 0), petsWidth - p.el.offsetWidth));
+  const dist = Math.abs(x - p.x);
+  if (dist < 2) return sleep(0);
+  const ms = dist / speed * 1000;
+  const n = p.move = (p.move || 0) + 1;
+  p.el.classList.remove('rest');
+  p.el.classList.toggle('left', x < p.x);
+  p.el.classList.add('moving');
+  p.el.classList.toggle('run', run);
+  p.el.style.transitionDuration = `${ms}ms`;
+  p.el.style.left = `${x}px`;
+  p.x = x;
+  return sleep(ms).then(() => { if (p.move === n) p.el.classList.remove('moving', 'run'); });
+}
+
+function toyRoll(t, x) {
+  x = Math.round(Math.min(Math.max(x, 0), petsWidth - t.el.offsetWidth));
+  const ms = 400 + Math.abs(x - t.x) * 5;
+  const n = t.move = (t.move || 0) + 1;
+  t.el.classList.toggle('back', x < t.x);
+  t.el.classList.add('rolling');
+  t.el.style.transitionDuration = `${ms}ms`;
+  t.el.style.left = `${x}px`;
+  t.x = x;
+  return sleep(ms).then(() => { if (t.move === n) t.el.classList.remove('rolling'); });
+}
+
+async function petClass(p, cls, ms) {
+  p.el.classList.add(cls);
+  await sleep(ms);
+  p.el.classList.remove(cls);
+}
+
+// nose to the toy, from whichever side the pet is on
+const toySpot = p => p.toy.x + p.toy.el.offsetWidth / 2 > p.x + p.el.offsetWidth / 2 ? p.toy.x - p.el.offsetWidth + 6 : p.toy.x + p.toy.el.offsetWidth - 6;
+
+async function petPlay(p) {
+  const t = p.toy;
+  await petGo(p, toySpot(p), p.speed * 1.4, true);
+  for (let i = Math.ceil(rand(0, 3)); i > 0; i--) {
+    p.el.classList.toggle('left', t.x < p.x);
+    await petClass(p, 'pounce', 500);
+    const dir = t.x < p.x ? -1 : 1;
+    let to = t.x + dir * rand(50, 140);
+    if (to < 0 || to > petsWidth - t.el.offsetWidth) to = t.x - dir * rand(50, 140); // bounced off the wall
+    const rolled = toyRoll(t, to);
+    await sleep(250);
+    await Promise.all([rolled, petGo(p, toySpot(p), p.speed * 2.2, true)]);
+  }
+}
+
+// one lap: the runner flees to the far wall away from the chaser, who follows close behind
+async function petChaseLap(chaser, runner) {
+  const right = runner.x >= chaser.x;
+  const to = right ? petsWidth - runner.el.offsetWidth - 4 : 4;
+  runner.el.classList.add('alert');
+  const fled = petGo(runner, to, 200, true);
+  await sleep(220);
+  await Promise.all([fled, petGo(chaser, right ? to - chaser.el.offsetWidth - 6 : to + runner.el.offsetWidth + 6, 185, true)]);
+  runner.el.classList.remove('alert');
+}
+
+async function petChase(p) {
+  const o = p.other;
+  o.busy = true;
+  try {
+    const [a, b] = Math.random() < .5 ? [p, o] : [o, p];
+    a.el.classList.toggle('left', b.x < a.x);
+    await petClass(a, 'pounce', 500);
+    await petChaseLap(a, b);
+    await sleep(300);
+    // and back the other way, roles swapped
+    b.el.classList.toggle('left', a.x < b.x);
+    await petClass(b, 'pounce', 500);
+    await petChaseLap(b, a);
+  } finally {
+    o.busy = false;
+  }
+}
+
+async function petAct(p) {
+  if (p.kicked) {
+    p.kicked = false;
+    return petPlay(p);
+  }
+  const r = Math.random();
+  if (r < .3) return petGo(p, rand(0, petsWidth));
+  if (r < .65) return petPlay(p);
+  if (r < .85 || p.other.busy) {
+    p.el.classList.add('rest');
+    for (let end = Date.now() + rand(4000, 9000); Date.now() < end && p.el.classList.contains('rest');) await sleep(250);
+    p.el.classList.remove('rest');
+    return;
+  }
+  return petChase(p);
+}
+
+async function petLife(p) {
+  for (;;) {
+    await sleep(p.kicked ? 200 : rand(2000, 6000));
+    if (!officeLive() || p.busy) continue;
+    petsFit();
+    p.busy = true;
+    try { await petAct(p); } catch { /* keep the pet alive whatever happens */ } finally { p.busy = false; }
+  }
+}
+
+function petPoke(p) {
+  p.el.classList.remove('rest', 'jump');
+  void p.el.offsetWidth; // restart the jump if clicked again
+  p.el.classList.add('jump');
+  officeSay(pickOne(p.say), p.el);
+}
+
+// the mouse throws the toy; its owner goes after it on the next turn
+function toyKick(p) {
+  petsFit();
+  const t = p.toy;
+  const dir = Math.random() < .5 ? -1 : 1;
+  let to = t.x + dir * rand(80, 220);
+  if (to < 0 || to > petsWidth - t.el.offsetWidth) to = t.x - dir * rand(80, 220);
+  toyRoll(t, to);
+  p.kicked = true;
+}
+
+for (const p of [pets.cat, pets.dog]) p.el.addEventListener('animationend', e => { if (e.animationName === 'o-jump') p.el.classList.remove('jump'); });
+window.addEventListener('resize', () => { if (petsWidth && officeLive()) petsFit(); });
+petLife(pets.cat);
+petLife(pets.dog);
+
 function sessionRow(s, label, sel) {
   return h('div', {
     class: `row session${sel?.kind === 'session' && sel.id === s.id ? ' selected' : ''}`,
@@ -1058,15 +1563,17 @@ function renderTree() {
     const selected = sel?.kind === 'workspace' && norm(sel.path) === norm(w.path);
     nodes.push(h('div', { class: 'workspace' },
       h('div', { class: 'workspace-head', title: w.path },
-        icon('grid'),
-        h('span', { class: 'kicker' }, 'Workspace'),
+        icon(children.length ? 'grid' : 'folder'),
+        h('span', { class: 'kicker' }, children.length ? 'Workspace' : 'Thư mục'),
         h('span', { class: 'name' }, wsLabel(w), w.alias ? h('span', { class: 'name-hint' }, w.name) : null),
         h('span', { class: 'tools' },
-          h('button', { class: 'btn small', title: 'Đặt tên workspace', onclick: () => renameFolder(w.path, w.alias, 'workspace') }, icon('edit')),
-          h('button', { class: 'btn small danger', title: 'Gỡ workspace (giữ các dự án con)', onclick: () => removeWorkspace(w) }, icon('close')))),
-      h('div', { class: `row ws-row${selected ? ' selected' : ''}`, onclick: () => selectWorkspace(w.path), title: `Phiên Claude ở folder cha: ${w.path}` },
+          h('button', { class: 'btn small', title: children.length ? 'Đặt tên workspace' : 'Đặt tên thư mục', onclick: () => renameFolder(w.path, w.alias, 'workspace') }, icon('edit')),
+          h('button', { class: 'btn small danger', title: children.length ? 'Gỡ workspace (giữ các dự án con)' : 'Gỡ thư mục khỏi dashboard (không xóa file)', onclick: () => removeWorkspace(w) }, icon('close')))),
+      h('div', { class: `row ws-row${selected ? ' selected' : ''}`, onclick: () => selectWorkspace(w.path), title: `Phiên Claude ở ${children.length ? 'folder cha' : 'thư mục'}: ${w.path}` },
         icon('folder'),
-        h('span', { class: 'label' }, 'Toàn bộ workspace', h('span', { class: 'label-sub' }, `${children.length} repo`)),
+        children.length
+          ? h('span', { class: 'label' }, 'Toàn bộ workspace', h('span', { class: 'label-sub' }, `${children.length} repo`))
+          : h('span', { class: 'label' }, 'Mở thư mục', h('span', { class: 'label-sub' }, 'chưa có git')),
         w.missing ? h('span', { class: 'badge', title: 'Thư mục không còn tồn tại' }, 'mất') : null,
         h('button', { class: 'btn small start play', title: 'Mở phiên Claude ở folder cha', onclick: e => { e.stopPropagation(); startSession(w.path); } }, icon('play'))),
       list.map((s, i) => sessionRow(s, sessionLabel(s, i), sel)),
@@ -1101,9 +1608,11 @@ function projectBlock(p, sel, placed) {
         list.map((s, i) => sessionRow(s, sessionLabel(s, i), sel)),
       ];
     });
+    const filesOpen = sideFiles.open.has(norm(p.path));
     return h('div', { class: 'project' },
       h('div', { class: 'project-head', title: p.path },
-        icon('repo'),
+        h('button', { class: `proj-files${filesOpen ? ' on' : ''}`, title: filesOpen ? 'Ẩn cấu trúc thư mục' : 'Xem cấu trúc thư mục dự án', 'aria-expanded': String(filesOpen), onclick: () => toggleProjectFiles(p.path) },
+          h('span', { class: 'et-caret' }, filesOpen ? '▾' : '▸'), icon('repo')),
         h('span', { class: 'name' }, projectLabel(p), projectHint(p) ? h('span', { class: 'name-hint' }, projectHint(p)) : null),
         h('span', { class: 'tools' },
           h('button', { class: 'btn small', title: 'Đặt tên hiển thị cho dự án', onclick: () => renameFolder(p.path, p.alias, 'dự án') }, icon('edit')),
@@ -1111,6 +1620,7 @@ function projectBlock(p, sel, placed) {
           h('button', { class: 'btn small danger', title: 'Gỡ khỏi dashboard', onclick: () => removeProject(p) }, icon('close'))),
         p.error ? null : h('button', { class: 'btn small primary head-start', title: `Mở phiên Claude ở thư mục dự án\n${p.path}`, onclick: () => startSession(p.path) }, icon('play'))),
       p.error ? h('div', { class: 'project-error' }, p.error) : null,
+      filesOpen && !p.error ? projectFiles(p.path) : null,
       wts);
   }
 }
@@ -1173,22 +1683,34 @@ function renderWorkspaceView() {
   }
   const list = sessionsIn(w.path);
   const children = state.projects.filter(p => isInside(p.path, w.path));
+  const plain = !children.length;
   fill(view,
-    h('h2', {}, `Workspace › ${wsLabel(w)}`),
-    h('p', { class: 'hint' }, `${w.path} — phiên Claude mở ở đây làm việc được trên mọi repo bên dưới và đọc CLAUDE.md / AGENTS.md của folder cha.`),
+    h('h2', {}, `${plain ? 'Thư mục' : 'Workspace'} › ${wsLabel(w)}`),
+    h('p', { class: 'hint' }, plain
+      ? `${w.path} — thư mục chưa có git. Vẫn mở được phiên Claude để code; bấm "Khởi tạo git" để theo dõi thay đổi, tạo nhánh/worktree (chỉ tạo repo trên máy, chưa cần GitHub).`
+      : `${w.path} — phiên Claude mở ở đây làm việc được trên mọi repo bên dưới và đọc CLAUDE.md / AGENTS.md của folder cha.`),
     h('div', { class: 'start-actions' },
       h('button', { class: 'btn primary', onclick: () => startSession(w.path) }, icon('play'), 'Phiên Claude mới'),
       h('button', { class: 'btn', onclick: () => startSession(w.path, { continue: true }) }, icon('resume'), 'Tiếp tục phiên gần nhất'),
       h('button', { class: 'btn ghost', onclick: () => openShell(w.path) }, icon('terminal'), 'Terminal'),
       h('button', { class: 'btn ghost', title: 'Xem và sửa file trong workspace', onclick: () => openEditor(w.path) }, icon('file'), 'Tệp'),
-      h('button', { class: 'btn ghost', onclick: () => api('POST', '/api/open', { cwd: w.path, tool: 'explorer' }) }, icon('folder'), 'Thư mục')),
+      h('button', { class: 'btn ghost', onclick: () => api('POST', '/api/open', { cwd: w.path, tool: 'explorer' }) }, icon('folder'), 'Thư mục'),
+      plain && !w.missing ? h('button', { class: 'btn ghost', title: 'Chạy git init: tạo repo git trên máy (chưa đẩy lên GitHub)', onclick: () => gitInit(w) }, icon('git'), 'Khởi tạo git') : null),
     list.length ? h('h3', {}, 'Phiên đang mở') : null,
     list.length ? h('div', { class: 'cards' }, list.map((s, i) => h('button', { class: `card ${s.status}`, onclick: () => selectSession(s.id) },
       h('div', { class: 'top' }, dot(s), h('span', { class: `status-text ${s.status}` }, STATUS[s.status])),
       h('div', { class: 'title' }, sessionLabel(s, i))))) : null,
     historySection(w.path),
-    h('h3', {}, `Repo trong workspace (${children.length})`),
-    repoList(children));
+    plain ? null : h('h3', {}, `Repo trong workspace (${children.length})`),
+    plain ? null : repoList(children));
+}
+
+async function gitInit(w) {
+  if (!await askConfirm(`Khởi tạo git cho "${wsLabel(w)}"?\nChạy "git init" trong ${w.path}: chỉ tạo repo trên máy, không tạo gì trên GitHub. Sau đó thư mục thành một dự án bình thường.`, { title: 'Khởi tạo git', okText: 'Khởi tạo' })) return;
+  try {
+    const { path } = await api('POST', '/api/git-init', { path: w.path });
+    selectWorktree(path);
+  } catch { /* error already shown */ }
 }
 
 // repos kept inside this folder (a parent repo holding others, or a workspace): branch and changes of each,
@@ -1230,6 +1752,7 @@ function historySection(path) {
       s.lastPrompt && s.lastPrompt !== s.title ? h('div', { class: 'title last' }, h('span', { class: 'k' }, 'Cuối:'), ' ', s.lastPrompt) : null,
       h('div', { class: 'foot' },
         h('code', { class: 'sid' }, s.id.slice(0, 8)),
+        h('button', { class: 'btn small danger ghost', title: 'Xóa phiên này khỏi lịch sử (xóa file lưu cuộc trò chuyện)', onclick: () => deleteHistory(path, s) }, icon('close'), 'Xóa'),
         h('button', { class: 'btn small primary', onclick: () => startSession(path, { resume: s.id }) }, icon('play'), 'Mở lại')))));
   }
 
@@ -1288,7 +1811,7 @@ async function applyMcp(s, names) {
   if (!await askConfirm(msg, { title: 'Khởi động lại phiên', okText: 'Khởi động lại' })) return;
   await api('POST', `/api/sessions/${s.id}/restart`, { mcp: names });
   state.mcpDraft = null;
-  requestAnimationFrame(fitSelected);
+  requestAnimationFrame(() => fitSelected(true));
 }
 
 function renderMcpPanel(s) {
@@ -1390,7 +1913,7 @@ async function applySkills(s, selection) {
   if (!await askConfirm(msg, { title: 'Khởi động lại phiên', okText: 'Khởi động lại' })) return;
   await api('POST', `/api/sessions/${s.id}/restart`, { skills: selection });
   state.skillDraft = null;
-  requestAnimationFrame(fitSelected);
+  requestAnimationFrame(() => fitSelected(true));
 }
 
 function renderSkillPanel(s) {
@@ -1477,6 +2000,7 @@ function renderSessionView() {
     s.title ? h('span', { class: 'sub', title: s.title }, s.title) : null);
 
   for (const [id, t] of terms) t.el.hidden = id !== s.id;
+  renderOffice(s);
 
   const files = document.getElementById('files');
   files.hidden = !state.filesOpen;
@@ -1501,7 +2025,7 @@ function renderSessionView() {
   if (!skillAvail) loadSkills(s.cwd).catch(() => {});
   document.querySelector('[data-act="kill"]').hidden = s.status === 'exited';
   // panels toggled from the bar: the open one is outlined so it's clear which button closes it
-  for (const [act, open] of [['files', state.filesOpen], ['mcp', state.mcpOpen], ['skills', state.skillsOpen]]) {
+  for (const [act, open] of [['files', state.filesOpen], ['mcp', state.mcpOpen], ['skills', state.skillsOpen], ['office', settings.office]]) {
     const btn = document.querySelector(`.session-head [data-act="${act}"]`);
     btn.classList.toggle('on', open);
     btn.setAttribute('aria-pressed', String(open));
@@ -1603,15 +2127,24 @@ function closeEditor() {
 async function loadDir(dir, force = false) {
   const key = norm(dir);
   if (!force && editor.dirs.get(key) && !editor.dirs.get(key).error) return;
-  editor.dirs.set(key, { loading: true });
-  renderEditorTree();
+  // a reload keeps showing the old listing instead of flashing "đang đọc…"
+  if (!editor.dirs.get(key)?.entries) {
+    editor.dirs.set(key, { loading: true });
+    renderDirViews();
+  }
   try {
     const { entries } = await api('GET', `/api/fs/list?path=${encodeURIComponent(dir)}`);
     editor.dirs.set(key, { entries });
   } catch (err) {
     editor.dirs.set(key, { error: err.message });
   }
+  renderDirViews();
+}
+
+// the editor and the sidebar share folder listings
+function renderDirViews() {
   renderEditorTree();
+  if (sideFiles.open.size) renderTree();
 }
 
 async function openFile(path) {
@@ -1718,34 +2251,64 @@ function renderEditor() {
   document.getElementById('editor-empty').hidden = hasTab;
 }
 
-function renderEditorTree() {
-  if (!editor.open || !editor.root) return;
+// folder rows like VS Code's explorer; shared by the editor and the project tree in the sidebar
+// expanded: Map normalized dir -> dir; rerender: redraw after a folder is opened or closed
+function dirRows(dir, depth, { expanded, active, onFile, rerender }) {
   const changed = changedPaths();
   const node = (dir, depth) => {
     const st = editor.dirs.get(norm(dir));
     if (!st || st.loading) return h('div', { class: 'et-msg', style: `padding-left:${depth * 14 + 22}px` }, 'đang đọc…');
     if (st.error) return h('div', { class: 'et-msg err', style: `padding-left:${depth * 14 + 22}px` }, st.error);
+    if (!st.entries.length && depth) return h('div', { class: 'et-msg', style: `padding-left:${depth * 14 + 22}px` }, '(trống)');
     return st.entries.map(e => {
       const full = joinPath(dir, e.name);
-      const open = e.dir && editor.expanded.has(norm(full));
-      const isActive = !e.dir && norm(full) === norm(editor.active || '');
+      const open = e.dir && expanded.has(norm(full));
+      const isActive = !e.dir && norm(full) === norm(active || '');
       const row = h('div', {
         class: `et-row${e.dir ? ' dir' : ''}${isActive ? ' on' : ''}${!e.dir && changed.has(norm(full)) ? ' changed' : ''}`,
         style: `padding-left:${depth * 14 + 8}px`, title: full,
         onclick: () => {
-          if (!e.dir) return openFile(full);
-          if (open) editor.expanded.delete(norm(full));
-          else { editor.expanded.set(norm(full), full); loadDir(full); }
-          renderEditorTree();
+          if (!e.dir) return onFile(full);
+          if (open) expanded.delete(norm(full));
+          else { expanded.set(norm(full), full); loadDir(full); }
+          rerender();
         },
       }, h('span', { class: 'et-caret' }, e.dir ? (open ? '▾' : '▸') : ''), icon(e.dir ? 'folder' : 'file'), h('span', { class: 'et-name' }, e.name));
       return open ? [row, node(full, depth + 1)] : row;
     });
   };
+  return node(dir, depth);
+}
+
+function renderEditorTree() {
+  if (!editor.open || !editor.root) return;
   const tree = document.getElementById('editor-tree');
   const top = tree.scrollTop;
-  fill(tree, node(editor.root, 0));
+  fill(tree, dirRows(editor.root, 0, { expanded: editor.expanded, active: editor.active, onFile: openFile, rerender: renderEditorTree }));
   tree.scrollTop = top;
+}
+
+// project file tree in the sidebar, opened from the folder icon on the project header
+const sideFiles = {
+  open: new Set(), // normalized project paths whose tree is shown
+  expanded: new Map(), // normalized dir -> dir
+};
+
+function toggleProjectFiles(root) {
+  const key = norm(root);
+  if (sideFiles.open.has(key)) sideFiles.open.delete(key);
+  else {
+    sideFiles.open.add(key);
+    loadDir(root, true);
+    // reopening shows what is on disk now, not the listing from last time
+    for (const dir of sideFiles.expanded.values()) if (isInside(dir, root)) loadDir(dir, true);
+  }
+  renderTree();
+}
+
+function projectFiles(root) {
+  return h('div', { class: 'side-files' },
+    dirRows(root, 0, { expanded: sideFiles.expanded, active: editor.open ? editor.active : null, onFile: file => openEditor(root, file).then(renderTree), rerender: renderTree }));
 }
 
 function renderEditorTabs() {
@@ -1850,10 +2413,12 @@ document.querySelector('.session-head .actions').onclick = async e => {
   const id = state.selected?.id;
   const s = state.sessions.find(x => x.id === id);
   if (!act || !s) return;
-  if (act === 'files') {
+  if (act === 'office') {
+    setSetting('office', !settings.office);
+  } else if (act === 'files') {
     state.filesOpen = !state.filesOpen;
     render();
-    requestAnimationFrame(fitSelected);
+    requestAnimationFrame(() => fitSelected());
   } else if (act === 'editor') {
     await openEditor(s.cwd);
   } else if (act === 'shell') {
@@ -1863,13 +2428,13 @@ document.querySelector('.session-head .actions').onclick = async e => {
     state.skillDraft = null;
     if (state.skillsOpen) { state.skillAvail.delete(norm(s.cwd)); loadSkills(s.cwd).catch(() => {}); }
     render();
-    requestAnimationFrame(fitSelected);
+    requestAnimationFrame(() => fitSelected());
   } else if (act === 'mcp') {
     state.mcpOpen = !state.mcpOpen;
     state.mcpDraft = null;
     if (state.mcpOpen) loadMcp(s.cwd).catch(() => {}); // re-read: config may have changed since last time
     render();
-    requestAnimationFrame(fitSelected);
+    requestAnimationFrame(() => fitSelected());
   } else if (act === 'lazygit' || act === 'explorer') {
     await api('POST', '/api/open', { cwd: s.cwd, tool: act });
   } else if (act === 'kill') {

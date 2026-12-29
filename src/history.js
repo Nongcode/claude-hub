@@ -79,4 +79,22 @@ function hasSession(cwd, id, root = ROOT) {
   return projectDirs(cwd, root).some(dir => fs.existsSync(path.join(dir, `${id}.jsonl`)));
 }
 
-module.exports = { listHistory, hasSession, promptText, ID_RE };
+// Delete a saved conversation: its transcript and the folder Claude Code keeps beside it (subagents, tool output).
+// Only a transcript recorded for this cwd is touched.
+function deleteSession(cwd, id, root = ROOT) {
+  if (!ID_RE.test(id || '')) return false;
+  let removed = false;
+  for (const dir of projectDirs(cwd, root)) {
+    const file = path.join(dir, `${id}.jsonl`);
+    if (!fs.existsSync(file)) continue;
+    const s = parseSession(file);
+    if (s.cwd && !samePath(s.cwd, cwd)) continue;
+    fs.rmSync(file, { force: true });
+    fs.rmSync(path.join(dir, id), { recursive: true, force: true });
+    cache.delete(file);
+    removed = true;
+  }
+  return removed;
+}
+
+module.exports = { listHistory, hasSession, deleteSession, promptText, ID_RE };

@@ -99,6 +99,8 @@ function parseLog(text) {
 }
 
 async function log(dir, { all = false, limit = 200 } = {}) {
+  // a repo fresh from git init has no commit yet: nothing to show rather than an error
+  if (!all && !(await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => ''))) return [];
   const args = ['log', '--topo-order', '--decorate=full', `--format=${LOG_FORMAT}`, `-n${limit}`, all ? '--all' : 'HEAD'];
   return parseLog(await git(dir, args));
 }
@@ -119,4 +121,9 @@ async function addWorktree(repo, branch) {
   return dir;
 }
 
-module.exports = { parseWorktrees, parseStatus, parseRefs, parseLog, isRepo, listWorktrees, changedFiles, diff, log, showCommit, addWorktree, worktreeDirFor };
+// a new local repository (nothing is created on GitHub)
+function init(dir) {
+  return git(dir, ['init']);
+}
+
+module.exports = { parseWorktrees, parseStatus, parseRefs, parseLog, isRepo, init, listWorktrees, changedFiles, diff, log, showCommit, addWorktree, worktreeDirFor };

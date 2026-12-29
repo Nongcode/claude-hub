@@ -93,6 +93,186 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sidebar .tree { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 10px 24px; }
 .sidebar-foot { padding: 8px 10px; border-top: 1px solid var(--border); }
 .sidebar-foot .btn { width: 100%; justify-content: flex-start; }
+
+/* ---------- văn phòng hoạt họa phía trên terminal ---------- */
+.office { position: relative; height: 134px; flex-shrink: 0; margin: 8px 8px 0; overflow: hidden; border: 1px solid var(--border); background: linear-gradient(var(--panel) 0 calc(100% - 18px), var(--panel-2) 0); }
+.office[hidden] { display: none; }
+.office::after { content: ""; position: absolute; left: 0; right: 0; bottom: 18px; border-top: 1px solid var(--border-2); }
+.o-item { position: absolute; display: block; overflow: visible; }
+.o-plant { left: 1.5%; bottom: 18px; width: 32px; height: 56px; }
+.o-window { left: 6%; top: 12px; width: 110px; height: 60px; overflow: hidden; }
+.o-desk { left: 19%; bottom: 18px; width: 200px; height: 92px; }
+.o-board { left: 45%; top: 12px; width: 120px; height: 58px; }
+.o-clock { left: 62%; top: 14px; width: 34px; height: 34px; }
+.o-shelf { left: 70%; bottom: 18px; width: 70px; height: 100px; }
+.o-coffee { left: 84%; bottom: 18px; width: 54px; height: 92px; }
+.o-door { right: 1.5%; bottom: 18px; width: 48px; height: 98px; }
+/* dòng trạng thái nằm trên chân tường */
+.o-cap { position: absolute; left: 10px; bottom: 2px; z-index: 3; color: var(--muted); font-family: var(--mono); font-size: 10.5px; line-height: 14px; letter-spacing: .04em; max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.o-wood { fill: #3b3b44; }
+.o-shelf-in, .o-door-in { fill: #26262c; }
+.o-knob { fill: var(--accent); }
+.o-chair { fill: #4a4a55; }
+.o-chair-base { fill: none; stroke: #4a4a55; stroke-width: 4; stroke-linecap: round; }
+.o-monitor { fill: var(--bg); stroke: var(--accent); stroke-width: 2; transition: stroke .3s; }
+.o-code rect { fill: var(--accent); opacity: .75; }
+.o-keys { fill: var(--muted); }
+.o-mug, .o-cup { fill: var(--text); }
+.o-leaf { fill: #3f8f4f; } .o-pot { fill: #8a5a3c; }
+.o-sky { fill: #1c2c46; } .o-frame { fill: none; stroke: #4a4a55; stroke-width: 4; }
+.o-clouds ellipse { fill: #c9d6e8; opacity: .5; }
+.o-clouds { animation: o-drift 40s linear infinite; }
+.o-board-face { fill: #e8e6e1; stroke: #4a4a55; stroke-width: 3; }
+.o-ink { fill: none; stroke: #2f6fd6; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.o-clock-face { fill: #e8e6e1; stroke: #4a4a55; stroke-width: 3; }
+.o-hand { stroke: #1b1b1b; stroke-width: 2; stroke-linecap: round; transform-origin: 17px 17px; }
+.o-min { animation: o-spin 60s linear infinite; } .o-hour { animation: o-spin 720s linear infinite; }
+.o-books rect:nth-child(3n) { fill: var(--accent); } .o-books rect:nth-child(3n+1) { fill: #3f8f4f; } .o-books rect:nth-child(3n+2) { fill: #b5523b; }
+.o-machine { fill: #55555f; } .o-led { fill: var(--muted); }
+.o-steam { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; opacity: 0; }
+
+/* nhân vật: left do JS đặt theo chỗ data-spot; đổi chỗ thì đi bộ sang */
+.o-person { position: absolute; bottom: 18px; left: 0; z-index: 2; width: 60px; height: 100px; transition: left 1.8s linear, opacity .4s; }
+.o-person svg { width: 100%; height: 100%; overflow: visible; }
+.o-person.left svg { transform: scaleX(-1); }
+.o-person .pose-stand, .o-person.sit .pose-sit { display: inline; }
+.o-person .pose-sit, .o-person.sit .pose-stand { display: none; }
+.o-person.walking .pose-stand { display: inline; } .o-person.walking .pose-sit { display: none; }
+.o-body { fill: var(--accent); }
+.o-leg { fill: none; stroke: #2f4058; stroke-width: 8; stroke-linejoin: round; stroke-linecap: round; }
+.o-shoe { stroke: #111; stroke-width: 5; stroke-linecap: round; }
+.o-arm { fill: none; stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
+.o-arm.front { stroke: var(--accent); } .o-arm.back { stroke: color-mix(in srgb, var(--accent) 60%, #000); }
+.o-face { fill: #f2c48d; } .o-hair { fill: #3a2a1e; }
+.o-eye { fill: #1b1b1b; animation: o-blink 4s infinite; }
+.o-mouth { fill: none; stroke: #8a4b2a; stroke-width: 1.3; stroke-linecap: round; }
+.o-head { transition: transform .4s; }
+.o-bubble { position: absolute; left: 30px; top: -8px; display: none; min-width: 20px; padding: 0 5px; border: 1.5px solid; background: var(--bg); font: 700 12px/16px var(--mono); text-align: center; }
+.b-wait { color: var(--waiting); } .b-done { color: var(--done); }
+.b-idle { border: 0; background: none; color: var(--muted); }
+.b-idle span { display: inline-block; animation: o-z 2.4s ease-out infinite; } .b-idle span + span { animation-delay: 1.2s; }
+
+.o-person.walking .o-leg.l1 { animation: o-step .45s ease-in-out infinite alternate; }
+.o-person.walking .o-leg.l2 { animation: o-step .45s ease-in-out infinite alternate-reverse; }
+.o-person.walking .pose-stand .o-arm { animation: o-swing .45s ease-in-out infinite alternate; }
+/* đang chạy: ngồi gõ phím ở bàn, code trôi trên màn hình */
+.office.mood-running .o-monitor { stroke: var(--running); }
+.office.mood-running .o-code rect { fill: var(--running); }
+.office.mood-running .o-code { animation: o-scroll 2.4s linear infinite; }
+.office.mood-running .pose-sit .o-arm { animation: o-type .16s ease-in-out infinite alternate; }
+.office.mood-running .pose-sit .o-arm.back { animation-delay: .08s; }
+.office.mood-running .pose-sit .o-head { animation: o-bob 1.2s ease-in-out infinite; }
+.office.mood-running .o-cap { color: var(--running); }
+/* rảnh: ngồi ở bàn ngủ gật */
+.office.mood-idle .o-monitor { stroke: var(--border-2); }
+.office.mood-idle .o-code { opacity: .25; }
+.office.mood-idle .o-person.sit .o-head { animation: o-nod 3s ease-in-out infinite; }
+.office.mood-idle .o-person.sit .o-eye { animation: none; transform: scaleY(.15); }
+.office.mood-idle .o-person.sit:not(.walking) .b-idle { display: block; }
+/* chờ bạn: đứng trước bảng trắng, vẫy tay */
+.office.mood-waiting .o-monitor { stroke: var(--waiting); }
+.office.mood-waiting .o-person:not(.walking) .pose-stand .o-arm.front { animation: o-wave .5s ease-in-out infinite alternate; }
+.office.mood-waiting .o-person:not(.walking) .pose-stand .o-head { transform: rotate(-10deg); }
+.office.mood-waiting .o-person:not(.walking) .b-wait { display: block; animation: o-pulse 1s ease-in-out infinite; }
+.office.mood-waiting .o-cap { color: var(--waiting); }
+/* xong: ra máy pha cà phê */
+.office.mood-done .o-monitor { stroke: var(--done); }
+.office.mood-done .o-led { fill: var(--done); }
+.office.mood-done .o-steam { animation: o-steam 2s ease-out infinite; }
+.office.mood-done .o-person:not(.walking) .pose-stand .o-arm.front { transform: rotate(-70deg); }
+.office.mood-done .o-person:not(.walking) .b-done { display: block; }
+.office.mood-done .o-cap { color: var(--done); }
+/* đã thoát: đi ra cửa rồi biến mất */
+.office.mood-exited .o-monitor { stroke: var(--border-2); }
+.office.mood-exited .o-code { opacity: 0; }
+.office.mood-exited .o-person:not(.walking) { opacity: 0; }
+
+@keyframes o-drift { to { transform: translateX(-110px); } }
+@keyframes o-spin { to { transform: rotate(360deg); } }
+@keyframes o-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.1); } }
+@keyframes o-step { from { transform: rotate(-22deg); } to { transform: rotate(22deg); } }
+@keyframes o-swing { from { transform: rotate(-25deg); } to { transform: rotate(25deg); } }
+@keyframes o-scroll { to { transform: translateY(-35px); } }
+@keyframes o-type { to { transform: translateY(-2.5px); } }
+@keyframes o-bob { 50% { transform: rotate(3deg); } }
+@keyframes o-nod { 0%, 100% { transform: rotate(14deg); } 50% { transform: rotate(22deg); } }
+@keyframes o-wave { from { transform: rotate(-130deg); } to { transform: rotate(-165deg); } }
+@keyframes o-pulse { 50% { opacity: .45; } }
+@keyframes o-steam { 0% { opacity: 0; transform: translateY(4px); } 40% { opacity: .9; } 100% { opacity: 0; transform: translateY(-6px); } }
+@keyframes o-z { 0% { opacity: 0; transform: translate(0, 4px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translate(6px, -10px); } }
+
+/* văn phòng: thao tác bằng chuột */
+.o-hot { cursor: pointer; }
+svg.o-hot, .o-hot { transition: filter .15s; }
+.o-hot:hover { filter: drop-shadow(0 0 4px var(--accent)) brightness(1.15); }
+.o-tip { position: absolute; z-index: 4; transform: translateX(-50%); padding: 1px 7px; background: var(--accent); color: var(--accent-ink); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; pointer-events: none; }
+.o-tip[hidden], .o-say[hidden] { display: none; }
+.o-say { position: absolute; z-index: 5; max-width: 280px; padding: 4px 9px; border: 1.5px solid var(--accent); background: var(--bg); color: var(--text); font-size: 11.5px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; pointer-events: none; animation: o-pop .2s ease-out; }
+.o-person { cursor: grab; touch-action: none; }
+.o-person.held { cursor: grabbing; transition: none; z-index: 6; }
+.o-person.held svg { transform: translateY(-8px) rotate(6deg); }
+.o-person.held .o-leg.l1 { animation: o-step .3s ease-in-out infinite alternate; }
+.o-person.held .o-leg.l2 { animation: o-step .3s ease-in-out infinite alternate-reverse; }
+.o-person.jump svg { animation: o-jump .45s ease-out; }
+/* ngày / đêm ở cửa sổ */
+.o-moon { fill: #e8e6e1; transition: fill .4s; }
+.o-stars circle { fill: #fff; opacity: .8; }
+.office.day .o-sky { fill: #6fb3e8; }
+.office.day .o-moon { fill: #ffd34d; }
+.office.day .o-stars { display: none; }
+.office.day .o-clouds ellipse { fill: #fff; opacity: .85; }
+/* cây lớn dần: --grow do JS đặt */
+.o-plant { transform-origin: 50% 100%; transform: scale(var(--grow, 1)); transition: transform .5s cubic-bezier(.3, 1.6, .5, 1); }
+/* máy cà phê đang pha */
+.office.brewing .o-led { fill: var(--accent); animation: o-pulse .4s infinite; }
+.office.brewing .o-steam { animation: o-steam 1.2s ease-out infinite; }
+.office.brewing .o-cup { animation: o-fill 2.5s linear; }
+@keyframes o-pop { from { opacity: 0; } }
+@keyframes o-jump { 40% { transform: translateY(-16px); } 70% { transform: translateY(0); } 85% { transform: translateY(-4px); } }
+@keyframes o-fill { from { fill: var(--text); } 50% { fill: #6b4226; } to { fill: var(--text); } }
+/* mèo con, cún con và đồ chơi của chúng */
+.o-pet, .o-toy { position: absolute; bottom: 18px; left: 0; transition-property: left; transition-timing-function: linear; }
+.o-pet { z-index: 3; touch-action: none; }
+.o-pet svg, .o-toy svg { display: block; width: 100%; height: 100%; overflow: visible; }
+#o-cat { width: 40px; height: 28px; }
+#o-dog { width: 46px; height: 32px; }
+.o-pet-fig { width: 100%; height: 100%; transform-origin: 50% 100%; }
+.o-pet.left svg { transform: scaleX(-1); }
+.o-cat-fur { fill: #e39a4b; } .o-stripe { fill: none; stroke: #b86d2a; stroke-width: 1.6; stroke-linecap: round; }
+.o-dog-fur { fill: #d2a56c; } .o-dog-ear { fill: #7a5532; }
+.o-pet-eye { fill: #1b1b1b; transform-box: fill-box; transform-origin: center; animation: o-blink 5s infinite; }
+.o-pet-nose { fill: #3a2a1e; }
+.o-pleg { stroke-width: 3.2; stroke-linecap: round; transform-box: fill-box; transform-origin: 50% 0; transition: transform .3s; }
+#o-cat .o-pleg { stroke: #c97f37; } #o-dog .o-pleg { stroke: #b88a52; }
+.o-tail { fill: none; stroke-width: 3; stroke-linecap: round; transform-box: fill-box; transform-origin: 100% 100%; }
+.o-cat-tail { stroke: #c97f37; animation: o-sway 3s ease-in-out infinite; }
+.o-dog-tail { stroke: #b88a52; animation: o-wag .3s ease-in-out infinite alternate; }
+.o-pet.moving .o-pleg.a { animation: o-step .3s ease-in-out infinite alternate; }
+.o-pet.moving .o-pleg.b { animation: o-step .3s ease-in-out infinite alternate-reverse; }
+.o-pet.run .o-pleg { animation-duration: .14s !important; }
+.o-pet.run .o-pet-fig { animation: o-gallop .28s ease-in-out infinite; }
+.o-pet.pounce .o-pet-fig { animation: o-pounce .5s ease-out; }
+.o-pet.jump .o-pet-fig { animation: o-jump .45s ease-out; }
+/* nằm nghỉ: co chân, nhắm mắt, đuôi đứng yên */
+.o-pet.rest .o-pleg { transform: scaleY(.2); }
+.o-pet.rest .o-pet-fig { transform: translateY(5px); transition: transform .3s; }
+.o-pet.rest .o-pet-eye { animation: none; transform: scaleY(.15); }
+.o-pet.rest .o-tail { animation-duration: 6s; }
+.o-pet-bub { position: absolute; left: 50%; top: -16px; display: none; padding: 0 4px; border: 1.5px solid var(--accent); background: var(--bg); color: var(--accent); font: 700 10px/12px var(--mono); }
+.o-pet.alert .o-pet-bub { display: block; animation: o-pulse .5s ease-in-out infinite; }
+.o-toy { z-index: 2; transition-timing-function: cubic-bezier(.2, .7, .3, 1); }
+#o-yarn { width: 13px; height: 13px; }
+#o-bone { width: 20px; height: 9px; }
+.o-yarn { fill: #d0577a; } .o-yarn-line { fill: none; stroke: #9c3456; stroke-width: 1; }
+.o-bone { fill: #ece6d8; }
+.o-toy.rolling svg { animation: o-roll .45s linear infinite; }
+.o-toy.rolling.back svg { animation-direction: reverse; }
+@keyframes o-sway { 50% { transform: rotate(-14deg); } }
+@keyframes o-wag { from { transform: rotate(-12deg); } to { transform: rotate(16deg); } }
+@keyframes o-gallop { 50% { transform: translateY(-3px); } }
+@keyframes o-pounce { 30% { transform: translateY(1px) scaleY(.85); } 60% { transform: translateY(-10px) rotate(-8deg); } }
+@keyframes o-roll { to { transform: rotate(360deg); } }
 .guide { flex: 1; min-height: 0; display: flex; }
 .guide-toc { width: 210px; flex-shrink: 0; overflow-y: auto; padding: 12px 8px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
 .guide-toc a { padding: 6px 10px; color: var(--muted); text-decoration: none; font-family: var(--mono); font-size: 12px; border-left: 2px solid transparent; }
@@ -119,6 +299,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .project-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px 8px; margin-bottom: 4px; border-bottom: 1px dashed var(--border); color: var(--accent); font-family: var(--mono); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
 .project-head .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-head .tools { display: none; gap: 4px; }
+/* icon thư mục trên đầu dự án: bấm để xổ cây thư mục */
+.proj-files { display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px 2px 0; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
+.proj-files .et-caret { color: inherit; opacity: .7; }
+.proj-files:hover, .proj-files.on { border-color: var(--accent-soft); }
+.side-files { margin: 0 0 6px; padding: 2px 0 4px; border-bottom: 1px dashed var(--border); font-size: 12.5px; }
+.side-files .et-row { height: 22px; }
 .project-head:hover .tools { display: flex; }
 .project-error { padding: 0 12px 6px 30px; color: var(--danger); font-size: 12px; }
 .row { --c: 6px; --line: transparent; --fill: transparent; display: flex; align-items: center; gap: 8px; margin: 2px 6px; padding: 6px 10px 6px 14px; cursor: pointer; font-size: 13px; }
@@ -237,6 +423,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
   outline: 1px solid #1a1a1a; outline-offset: -1px;
 }
 .term { position: absolute; inset: 12px; }
+/* ô nhập của Claude ghim ở đáy khi cuộn lên xem lại */
+.term-pin { position: absolute; left: 0; right: 14px; bottom: 0; z-index: 4; background: var(--panel); border-top: 2px solid var(--accent); box-shadow: 0 -10px 18px #000c; cursor: text; }
+.term-pin[hidden] { display: none; }
+.term-pin-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px; color: var(--accent); font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: .1em; }
+.term-pin-head button { border: 1px solid var(--accent); background: none; color: var(--accent); font: inherit; letter-spacing: 0; text-transform: none; padding: 1px 8px; cursor: pointer; }
+.term-pin-head button:hover { background: var(--accent); color: var(--accent-ink); }
+.term-pin-body { margin: 0; padding: 0 0 4px; color: var(--text); line-height: 1.2; white-space: pre; overflow: hidden; }
+.term-pin-body .cur { background: var(--accent); color: var(--accent-ink); }
 .files { width: 320px; margin: 8px 8px 8px 0; border: 1px solid var(--border); border-top: 2px solid var(--accent); background: var(--panel); overflow-y: auto; padding: 12px; }
 .files h3 { margin: 0 0 10px; color: var(--accent); font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
 
@@ -357,6 +551,9 @@ body.no-anim .dlg-backdrop, body.no-anim .dlg { animation: none; }
   background: var(--bg); border: 1px solid var(--accent); box-shadow: 0 18px 50px #000c, 0 0 0 1px #000;
   clip-path: polygon(var(--c) 0, 100% 0, 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, 0 100%, 0 var(--c));
 }
+.term-pop.fold { height: auto !important; min-height: 0; resize: none; }
+.term-pop.fold .term-pop-body { display: none; }
+.term-pop.fold .term-pop-head { border-bottom: 0; }
 .term-pop.max { inset: 60px 12px 12px calc(var(--sidebar-w) + 12px) !important; width: auto !important; height: auto !important; resize: none; }
 .term-pop-head { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 16px; border-bottom: 1px solid var(--border); background: var(--panel); cursor: move; user-select: none; color: var(--accent); }
 .term-tabs { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
